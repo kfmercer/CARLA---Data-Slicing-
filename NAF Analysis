@@ -1,0 +1,543 @@
+##NAF Abstract Analysis## 
+##K.Mercer 09.25.26##
+
+#Load packages#
+library (redcapAPI)
+library(tidyverse)
+library(readxl)
+library(dplyr)
+library(reticulate)
+library(janitor)
+library(lubridate)
+library(reticulate)
+library(tidyr)
+
+#Designate path - UPDATE WITH EACH UPLOAD # 
+NAF_path <-  "//HomeDrive/HDriveProd/kfmercer/Desktop/CARLA/Data/NAF.xlsx"
+
+NAF <- read_xlsx(NAF_path)
+class(NAF)
+NAF <- as.data.frame(NAF)
+print(NAF)
+
+#Designate timeframe## 
+# August 2023 - August 2026 # 
+
+# Keep only records with nt_ref_date between Aug 1, 2023 and Aug 31, 2026
+
+NAF <- NAF %>%
+  filter(
+    !is.na(nt_ref_date),
+    nt_ref_date >= as.Date("2023-08-01") &
+      nt_ref_date <= as.Date("2026-08-31")
+  )
+view(NAF)
+
+##Make In State v OOS variables ## 
+NAF$il <- ifelse(
+  NAF$nt_stateresidence == "IL",
+  1, 0
+)
+table(NAF$il)
+################## 45% from OOS 
+
+
+###PEP Patients## 
+table(NAF$nt_pep_yn)
+################ 15% PEP patients 
+
+table(NAF$nt_pep_yn, NAF$il)
+
+
+table(NAF$insur_ab_covered)
+
+
+#Later care dataset# 
+later <- NAF %>%
+  filter(
+    !is.na(intake_ga_weeks_epic),
+    intake_ga_weeks_epic >= 24
+  )
+
+#where did they come from 
+table(later$nt_ref_site)
+sum(3,1,14,30,2,32)
+
+table(later$il, later$nt_ref_site)
+
+# Average spend for later care patients# 
+install.packages("zipcodeR")
+library(zipcodeR)
+
+later <- later %>%
+  mutate(
+    intake_zipcode = as.character(intake_zipcode),
+    miles_from_chicago = purrr::map_dbl(
+      intake_zipcode,
+      ~ zip_distance(.x, "60612")$distance
+    ),
+    over_100_miles = as.integer(miles_from_chicago > 100)
+  )
+table(later$over_100_miles)
+
+##Significance test for those >100 miles vs. <100 miles## 
+summary(later$miles_from_chicago)
+
+## 
+# Summary statistics
+later %>%
+  group_by(over_100_miles) %>%
+  summarize(
+    n = n(),
+    mean_ga = mean(intake_ga_weeks_epic, na.rm = TRUE),
+    sd_ga = sd(intake_ga_weeks_epic, na.rm = TRUE)
+  )
+
+# Two-sample t-test
+t.test(intake_ga_weeks_epic ~ over_100_miles,
+       data = later)
+
+library(ggplot2)
+
+ggplot(later, aes(x = factor(over_100_miles),
+                y = intake_ga_weeks_epic)) +
+  geom_boxplot() +
+  labs(
+    x = "Distance from Chicago",
+    y = "Intake GA",
+    title = "Intake GA by Distance Group"
+  ) +
+  scale_x_discrete(labels = c("≤100 miles", ">100 miles"))
+
+
+# Summary statistics IL v. OOS
+later %>%
+  group_by(il) %>%
+  summarize(
+    n = n(),
+    mean_ga = mean(intake_ga_weeks_epic, na.rm = TRUE),
+    sd_ga = sd(intake_ga_weeks_epic, na.rm = TRUE)
+  )
+
+# Two-sample t-test
+t.test(intake_ga_weeks_epic ~ il,
+       data = later)
+
+
+##Later completed abortion ## 
+comp <- later %>%
+  filter(
+    !is.na(nt_navoutcome),
+    nt_navoutcome >= 10
+  )
+
+table(comp$il)
+table(later$il)
+table(comp$over_100_miles)
+summary(comp$miles_from_chicago)
+table(later$over_100_miles)
+
+
+library(dplyr)
+library(ggplot2)
+install.packages("scales")
+library(scales)
+
+
+# =====================================================
+# PEP PATIENTS WITH NAVIGATION OUTCOMES 6, 10, OR 11
+# =====================================================
+
+pep <- NAF %>%
+  filter(
+    nt_pep_yn == 1,
+    nt_navoutcome %in% c(6, 10, 11)
+  )
+
+# =====================================================
+# OUTCOME DISTRIBUTION
+# =====================================================
+
+outcome_summary <- pep %>%
+  count(nt_navoutcome) %>%
+  mutate(
+    pct = round(100 * n / sum(n), 1)
+  )
+
+print(outcome_summary)
+
+# =====================================================
+# DEMOGRAPHICS & ENGAGEMENT BY OUTCOME
+# =====================================================
+
+engagement_summary <- pep %>%
+  mutate(
+    funding_needed = ifelse(
+      caf_neededyn == 1 | caf_neededyn_manual == 1,
+      1, 0
+    ),
+    IL_resident = ifelse(
+      nt_stateresidence == "IL",
+      1, 0
+    )
+  ) %>%
+  group_by(nt_navoutcome) %>%
+  summarise(
+    N = n(),
+    
+    Pct_IL = mean(IL_resident, na.rm = TRUE) * 100,
+    
+    Avg_GA_Referral = mean(ref_ga_weeks, na.rm = TRUE),
+    Avg_GA_Intake = mean(intake_ga_weeks_epic, na.rm = TRUE),
+    
+    Pct_Funding_Needed =
+      mean(funding_needed, na.rm = TRUE) * 100,
+    
+    Pct_CAF_Funded =
+      mean(ab_fund_caf == 1, na.rm = TRUE) * 100,
+    
+    Pct_NAF_Funded =
+      mean(ab_fund_naf == 1, na.rm = TRUE) * 100,
+    
+    Pct_Insurance_Covered =
+      mean(insur_ab_covered == 1, na.rm = TRUE) * 100,
+    
+    Avg_CAF_Paid =
+      mean(caf_paid_abortion, na.rm = TRUE),
+    
+    Median_CAF_Paid =
+      median(caf_paid_abortion, na.rm = TRUE),
+    
+    Avg_CAF_Pledge =
+      mean(caf_pledge_ab, na.rm = TRUE),
+    
+    Avg_NAF_Fund =
+      mean(fund_naf_amount, na.rm = TRUE),
+    
+    Avg_CAF_Fund =
+      mean(ab_fund_caf_amount, na.rm = TRUE)
+  )
+
+print(engagement_summary)
+
+# =====================================================
+# REFERRAL SOURCES
+# =====================================================
+
+referral_summary <- pep %>%
+  count(nt_navoutcome, nt_ref_site) %>%
+  group_by(nt_navoutcome) %>%
+  mutate(
+    pct = round(100 * n / sum(n), 1)
+  ) %>%
+  arrange(nt_navoutcome, desc(n))
+
+print(referral_summary)
+
+# =====================================================
+# ABORTION TYPE BY OUTCOME
+# =====================================================
+
+abortion_type_summary <- pep %>%
+  count(nt_navoutcome, ab_type) %>%
+  group_by(nt_navoutcome) %>%
+  mutate(
+    pct = round(100 * n / sum(n), 1)
+  )
+
+print(abortion_type_summary)
+
+# =====================================================
+# FUNDING NEED BY OUTCOME
+# =====================================================
+
+funding_table <- table(
+  pep$nt_navoutcome,
+  ifelse(
+    pep$caf_neededyn == 1 |
+      pep$caf_neededyn_manual == 1,
+    "Funding Needed",
+    "No Funding Needed"
+  )
+)
+
+print(funding_table)
+
+chisq.test(funding_table)
+
+# =====================================================
+# INSURANCE COVERAGE BY OUTCOME
+# =====================================================
+
+insurance_table <- table(
+  pep$nt_navoutcome,
+  pep$insur_ab_covered
+)
+
+print(insurance_table)
+
+chisq.test(insurance_table)
+
+# =====================================================
+# COST DIFFERENCES BY OUTCOME
+# =====================================================
+
+cost_anova <- aov(
+  caf_paid_abortion ~ factor(nt_navoutcome),
+  data = pep
+)
+
+summary(cost_anova)
+
+TukeyHSD(cost_anova)
+
+# Non-parametric version
+kruskal.test(
+  caf_paid_abortion ~ factor(nt_navoutcome),
+  data = pep
+)
+
+# =====================================================
+# VISUALIZATION: OUTCOMES
+# =====================================================
+
+ggplot(
+  outcome_summary,
+  aes(
+    x = factor(nt_navoutcome),
+    y = pct
+  )
+) +
+  geom_col(fill = "#0072B2") +
+  geom_text(
+    aes(label = paste0(pct, "%")),
+    vjust = -0.5
+  ) +
+  labs(
+    title = "Distribution of PEP Navigation Outcomes",
+    x = "Navigation Outcome",
+    y = "Percent of PEP Patients"
+  ) +
+  theme_minimal()
+
+# =====================================================
+# VISUALIZATION: ABORTION COST
+# =====================================================
+
+ggplot(
+  pep,
+  aes(
+    x = factor(nt_navoutcome),
+    y = caf_paid_abortion
+  )
+) +
+  geom_boxplot(fill = "#56B4E9") +
+  labs(
+    title = "CAF Paid Abortion Amount by Navigation Outcome",
+    x = "Navigation Outcome",
+    y = "CAF Paid Abortion ($)"
+  ) +
+  theme_minimal()
+
+# =====================================================
+# VISUALIZATION: FUNDING UTILIZATION
+# =====================================================
+
+pep %>%
+  mutate(
+    funding_needed = ifelse(
+      caf_neededyn == 1 | caf_neededyn_manual == 1,
+      "Needed Funding",
+      "No Funding Needed"
+    )
+  ) %>%
+  count(nt_navoutcome, funding_needed) %>%
+  ggplot(
+    aes(
+      x = factor(nt_navoutcome),
+      y = n,
+      fill = funding_needed
+    )
+  ) +
+  geom_col(position = "fill") +
+  scale_y_continuous(labels = percent) +
+  labs(
+    title = "Funding Need by Navigation Outcome",
+    x = "Navigation Outcome",
+    y = "Percent",
+    fill = ""
+  ) +
+  theme_minimal()
+
+## Comparisson Groups ## 
+
+library(dplyr)
+
+impact_df <- NAF %>%
+  filter(
+    !is.na(nt_pep_yn),
+    !is.na(caf_paid_abortion)
+  ) %>%
+  mutate(
+    group = case_when(
+      nt_pep_yn == 0 ~ "No PEP",
+      nt_pep_yn == 1 & nt_navoutcome == 6 ~ "PEP Outcome 6",
+      nt_pep_yn == 1 & nt_navoutcome == 10 ~ "PEP Outcome 10",
+      nt_pep_yn == 1 & nt_navoutcome == 11 ~ "PEP Outcome 11",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(group))
+
+##Compare across groups## 
+cost_summary <- impact_df %>%
+  group_by(group) %>%
+  summarise(
+    N = n(),
+    Avg_Cost = mean(caf_paid_abortion, na.rm = TRUE),
+    Median_Cost = median(caf_paid_abortion, na.rm = TRUE),
+    Avg_GA = mean(intake_ga_weeks_epic, na.rm = TRUE),
+    Funding_Rate =
+      mean(
+        caf_neededyn == 1 |
+          caf_neededyn_manual == 1,
+        na.rm = TRUE
+      ) * 100,
+    Insurance_Covered =
+      mean(insur_ab_covered == 1, na.rm = TRUE) * 100
+  )
+
+print(cost_summary)
+
+#Cost saved to funders# 
+impact_df <- impact_df %>%
+  mutate(
+    total_funding =
+      coalesce(fund_naf_amount,0) +
+      coalesce(ab_fund_caf_amount,0)
+  )
+
+funder_summary <- impact_df %>%
+  group_by(group) %>%
+  summarise(
+    N = n(),
+    Avg_Abortion_Cost =
+      mean(caf_paid_abortion, na.rm = TRUE),
+    Avg_Funding =
+      mean(total_funding, na.rm = TRUE),
+    Funding_to_Cost_Ratio =
+      mean(total_funding, na.rm = TRUE) /
+      mean(caf_paid_abortion, na.rm = TRUE)
+  )
+
+print(funder_summary)
+
+
+##Mutlivariable analysis## 
+impact_model <- lm(
+  caf_paid_abortion ~
+    factor(group) +
+    intake_ga_weeks_epic +
+    insur_ab_covered +
+    factor(nt_stateresidence),
+  data = impact_df
+)
+
+summary(impact_model)
+
+
+###Did PEP help to identify higher risk patietns? ## 
+impact_df <- NAF %>%
+  mutate(
+    pep_group = case_when(
+      nt_pep_yn == 0 ~ "No PEP",
+      nt_pep_yn == 1 & nt_navoutcome == 6 ~ "PEP Outcome 6",
+      nt_pep_yn == 1 & nt_navoutcome == 10 ~ "PEP Outcome 10",
+      nt_pep_yn == 1 & nt_navoutcome == 11 ~ "PEP Outcome 11",
+      TRUE ~ NA_character_
+    ),
+    
+    pas_risk = case_when(
+      pep_pas_risk___3 == 1 ~ "High",
+      pep_pas_risk___2 == 1 ~ "Medium",
+      pep_pas_risk___1 == 1 ~ "Low",
+      TRUE ~ "No PAS Risk Identified"
+    )
+  ) %>%
+  filter(!is.na(pep_group))
+
+##Did pep reach higher risk patients?## 
+risk_distribution <- impact_df %>%
+  count(pep_group, pas_risk) %>%
+  group_by(pep_group) %>%
+  mutate(
+    pct = round(100 * n / sum(n), 1)
+  )
+
+print(risk_distribution)
+
+
+
+
+
+
+risk_df <- NAF %>%
+  mutate(
+    pep_group = case_when(
+      nt_pep_yn == 0 ~ "No PEP",
+      nt_pep_yn == 1 & nt_navoutcome == 6 ~ "PEP Outcome 6",
+      nt_pep_yn == 1 & nt_navoutcome == 10 ~ "PEP Outcome 10",
+      nt_pep_yn == 1 & nt_navoutcome == 11 ~ "PEP Outcome 11",
+      TRUE ~ NA_character_
+    ),
+    
+    csep_risk = case_when(
+      pep_csep_mm_2 == 1 ~ "High Risk",
+      pep_csep_mm_2 == 2 ~ "Low Risk",
+      TRUE ~ NA_character_
+    )
+  )
+
+##Does PEP identify high risk paitents? ## 
+risk_df %>%
+  filter(!is.na(csep_risk)) %>%
+  group_by(pep_group) %>%
+  summarise(
+    N = n(),
+    High_Risk_N = sum(pep_csep_mm_2 == 1, na.rm = TRUE),
+    High_Risk_Pct =
+      mean(pep_csep_mm_2 == 1, na.rm = TRUE) * 100
+  )
+#Pre Pep #
+pre_table <- table(
+  risk_df$pep_csep_mm_2,
+  risk_df$ab_pas_csep_pre
+)
+
+pre_table
+
+chisq.test(pre_table)
+
+#Diagnosis# 
+dx_table <- table(
+  risk_df$pep_csep_mm_2,
+  risk_df$ab_pas_csep
+)
+
+dx_table
+
+chisq.test(dx_table)
+
+#Complex# 
+csep_model <- glm(
+  ab_pas_csep ~ factor(pep_csep_mm_2),
+  family = binomial,
+  data = risk_df
+)
+
+summary(csep_model)
+
+exp(cbind(
+  OR = coef(csep_model),
+  confint(csep_model)
+))
